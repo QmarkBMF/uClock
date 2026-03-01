@@ -46,76 +46,234 @@ ESP32-based MIDI master clock generator with OLED display and 3 simultaneous TRS
 
 ### Wiring
 
-#### MIDI TRS Output (Type A — per jack)
+#### OLED Display (SPI Module) — Detailed
 
-Each of the 3 TRS outputs uses the same circuit with its respective TX pin:
+You need a **7-pin SPI** SH1106 module (not the 4-pin I2C version). These are
+usually sold as "1.3 inch OLED SPI SH1106" or "0.96 inch SH1106 SPI 7pin".
+
+**Why SPI instead of I2C?** SPI is significantly faster for display updates
+(~8 MHz vs ~400 kHz). This matters for smooth beat dot animation at high BPM.
+It also matches the Ornament & Crime hardware.
+
+**Module pin labels vary between manufacturers.** Here are the common ones:
 
 ```
-                  220 ohm
-ESP32 5V ────────[===]──────── Tip   (TRS jack)
+7-Pin SPI OLED Module (typical pinout, left to right):
+┌──────────────────────────────────────┐
+│  GND  VCC  D0  D1  RES  DC  CS      │
+│   │    │    │   │    │    │   │      │
+│   ○    ○    ○   ○    ○    ○   ○      │
+└──────────────────────────────────────┘
+```
 
-                  220 ohm
-ESP32 TX ────────[===]──────── Ring  (TRS jack)
+| OLED Module Pin | Also Labeled As | ESP32 Pin | GPIO | Why This Pin? |
+|-----------------|-----------------|-----------|------|---------------|
+| **GND** | GND | GND | — | Ground reference |
+| **VCC** | VDD, 3V3 | 3.3V | — | Power supply (3.3V only! Not 5V) |
+| **D0** | SCL, CLK, SCK, SCLK | D18 | 18 | ESP32 VSPI clock — **hardware SPI, fixed pin** |
+| **D1** | SDA, MOSI, SI | D23 | 23 | ESP32 VSPI data out — **hardware SPI, fixed pin** |
+| **RES** | RST, RESET | D15 | 15 | Display reset — any GPIO works |
+| **DC** | D/C, A0, RS | D2 | 2 | Data/Command select — any GPIO works |
+| **CS** | CE, SS | D5 | 5 | Chip select — any GPIO works |
 
-ESP32 GND ───────────────────── Sleeve (TRS jack)
+**Key points for the display wiring:**
+
+1. **D0 (SCK) and D1 (MOSI) are fixed** — GPIO 18 and GPIO 23 are the ESP32's
+   hardware VSPI bus. Using these pins enables fast hardware SPI. Software SPI
+   on other pins would work but be much slower.
+
+2. **CS, DC, RST can be any free GPIO** — we picked 5, 2, and 15 because they
+   don't conflict with UART, buttons, or boot strapping (with caveats below).
+
+3. **GPIO 2 note** — GPIO 2 is the onboard LED on most ESP32 DevKit boards.
+   Using it for OLED DC is fine; the onboard LED may flicker during display
+   updates, which is harmless. GPIO 2 must be LOW during boot (which it will
+   be since the display isn't initialized yet).
+
+4. **GPIO 15 note** — Controls debug log output at boot. Pulling it LOW
+   suppresses boot messages on Serial. The OLED module typically has a pull-up
+   on RST, so this is usually fine. If you see boot issues, add a 10K pull-up
+   to 3.3V on this pin.
+
+5. **Power: 3.3V ONLY** — Most SH1106 SPI modules run on 3.3V. Do NOT connect
+   VCC to 5V unless your specific module has a voltage regulator (check the
+   datasheet). The ESP32's 3.3V rail provides enough current for the OLED.
+
+**Wiring the display step by step:**
+
+```
+    OLED Module                ESP32 DevKit V1
+    ┌─────────┐              ┌──────────────────┐
+    │         │              │                  │
+    │ GND ────┼──────────────┤ GND              │
+    │ VCC ────┼──────────────┤ 3.3V             │
+    │ D0  ────┼──────────────┤ GPIO 18 (VSPI CLK)
+    │ D1  ────┼──────────────┤ GPIO 23 (VSPI MOSI)
+    │ RES ────┼──────────────┤ GPIO 15          │
+    │ DC  ────┼──────────────┤ GPIO 2           │
+    │ CS  ────┼──────────────┤ GPIO 5           │
+    │         │              │                  │
+    └─────────┘              └──────────────────┘
+```
+
+That's it for the display — 7 wires, no resistors needed.
+
+---
+
+#### MIDI TRS Output (Type A — per jack)
+
+Each of the 3 TRS outputs uses the same circuit with its respective TX pin.
+Two 220 ohm resistors per jack provide current limiting per the MIDI spec.
+
+```
+                      220 ohm
+   ESP32 5V ─────────[===]─────────── Tip    (TRS jack)
+                                        │
+                      220 ohm           │    3.5mm TRS Jack
+   ESP32 TX ─────────[===]─────────── Ring   (front view)
+                                        │       ┌───┐
+                                        │    Tip│ ○ │
+   ESP32 GND ────────────────────────── Sleeve  │ ○ │Ring
+                                             GND│ ═ │
+                                                └───┘
 ```
 
 The 5V rail comes from the ESP32 dev board's USB power pin. This provides
-standard MIDI-level current (~5-8 mA) for reliable operation with any
-MIDI-compatible receiver.
+standard MIDI-level current (~5mA) through the optocoupler in the receiving
+device.
 
-**TX pin per jack:**
-- MIDI OUT 1: GPIO 4
-- MIDI OUT 2: GPIO 17
-- MIDI OUT 3: GPIO 25
+**Build this circuit 3 times, one for each TX pin:**
+
+```
+  MIDI OUT 1:                    MIDI OUT 2:                    MIDI OUT 3:
+
+  5V ──[220R]── Tip              5V ──[220R]── Tip              5V ──[220R]── Tip
+  GPIO4─[220R]── Ring            GPIO17─[220R]── Ring           GPIO25─[220R]── Ring
+  GND ────────── Sleeve          GND ──────────  Sleeve         GND ──────────  Sleeve
+```
+
+**TRS Type A pin mapping** (MIDI Manufacturers Association standard):
+
+```
+  3.5mm TRS plug           DIN-5 equivalent
+  ┌──────────┐
+  │ Tip  ────┼──── Pin 5 ──── +5V source (through 220R)
+  │ Ring ────┼──── Pin 4 ──── TX data    (through 220R)
+  │ Sleeve ──┼──── Pin 2 ──── Ground
+  └──────────┘
+```
+
+---
 
 #### Buttons
 
-Each button connects between its GPIO pin and GND. No external resistors
-needed — the firmware enables internal pull-ups.
+Each button connects between its GPIO pin and GND. No external pull-up
+resistors needed — the firmware enables the ESP32's internal ~45K pull-ups.
 
 ```
-GPIO ──────┤ Button ├────── GND
+  Single button wiring:
+
+  ESP32 GPIO ──────┤ ○  ○ ├────── ESP32 GND
+                    └──────┘
+                   (tactile sw)
 ```
+
+**All 4 buttons share the same GND rail:**
+
+```
+  GPIO 26 ──── BTN UP ─────────┐
+  GPIO 27 ──── BTN DOWN ───────┤
+  GPIO 14 ──── BTN START/STOP ─┼──── GND (common)
+  GPIO 13 ──── BTN MODE ───────┘
+```
+
+---
 
 #### Tempo LED
 
 ```
-GPIO 33 ────[330 ohm]────│>|──── GND
-                          LED
+                 330 ohm        LED
+  GPIO 33 ──────[===]────────│>|────── GND
+                           (anode) (cathode)
 ```
 
-#### OLED Display (SPI module)
+The 330 ohm resistor sets the LED current to ~4mA at 3.3V — visible but
+power-efficient. Use 220 ohm for a brighter LED, or 470 ohm for dimmer.
 
-| OLED Pin | ESP32 GPIO |
-|----------|------------|
-| VCC | 3.3V |
-| GND | GND |
-| SCL/D0 | 18 |
-| SDA/D1 | 23 |
-| CS | 5 |
-| DC | 2 |
-| RST | 15 |
+---
 
 ### Full Wiring Diagram
 
 ```
-                         ESP32 DevKit V1
-                     ┌───────────────────────┐
-                     │                       │
-    OLED CS ─────────┤ GPIO5          GPIO26 ├──── BTN UP ──── GND
-    OLED DC ─────────┤ GPIO2          GPIO27 ├──── BTN DOWN ── GND
-    OLED RST ────────┤ GPIO15         GPIO14 ├──── BTN START ─ GND
-                     │                GPIO13 ├──── BTN MODE ── GND
-    MIDI TX1 ────────┤ GPIO4                 │
-    MIDI TX2 ────────┤ GPIO17         GPIO33 ├──[330R]──LED──GND
-    OLED SCK ────────┤ GPIO18                │
-    OLED MOSI ───────┤ GPIO23                │
-    MIDI TX3 ────────┤ GPIO25           3.3V ├──── OLED VCC
-                     │                  GND  ├──── OLED GND
-                     │                   5V  ├──── MIDI 5V (all 3 jacks)
-                     │                  GND  ├──── MIDI GND (all 3 jacks)
-                     └───────────────────────┘
+                          ┌────────────────────────────────────────────────────────┐
+                          │              ESP32 DevKit V1 (WROOM-32)               │
+                          │                                                        │
+                          │    3.3V ○─────────────── OLED VCC                      │
+                          │     GND ○──┬──────────── OLED GND                      │
+                          │            ├──────────── All 3 TRS Sleeves             │
+                          │            ├──────────── All 4 button commons          │
+                          │            └──────────── LED cathode (through 330R)    │
+                          │      5V ○──┬──[220R]──── TRS 1 Tip                     │
+                          │            ├──[220R]──── TRS 2 Tip                     │
+                          │            └──[220R]──── TRS 3 Tip                     │
+                          │                                                        │
+       OLED CS ───────────┤ GPIO 5                              GPIO 26 ├──── BTN UP
+       OLED DC ───────────┤ GPIO 2                              GPIO 27 ├──── BTN DOWN
+       OLED RST ──────────┤ GPIO 15                             GPIO 14 ├──── BTN START/STOP
+                          │                                     GPIO 13 ├──── BTN MODE
+   ┌── TRS1 Ring ─[220R]─┤ GPIO 4                                      │
+   │                      │                              GPIO 33 ├─[330R]─── LED+ ─── LED- ─┐
+   ├── TRS2 Ring ─[220R]─┤ GPIO 17                                     │                    │
+   │                      │                                             │                GND ┘
+   ├── TRS3 Ring ─[220R]─┤ GPIO 25                                     │
+   │                      │                                             │
+   │   OLED SCK ──────────┤ GPIO 18  (VSPI CLK  — fixed for HW SPI)    │
+   │   OLED MOSI ─────────┤ GPIO 23  (VSPI MOSI — fixed for HW SPI)    │
+   │                      │                                             │
+   │                      └─────────────────────────────────────────────┘
+   │
+   │  ┌─── TRS Jack 1 ───┐   ┌─── TRS Jack 2 ───┐   ┌─── TRS Jack 3 ───┐
+   │  │ Tip ──── 5V(220R) │   │ Tip ──── 5V(220R) │   │ Tip ──── 5V(220R) │
+   │  │ Ring ─── GPIO4    │   │ Ring ─── GPIO17   │   │ Ring ─── GPIO25   │
+   │  │ Sleeve ─ GND      │   │ Sleeve ─ GND      │   │ Sleeve ─ GND      │
+   │  └───────────────────┘   └───────────────────┘   └───────────────────┘
+   │              (220R on each Tip and Ring line)
+   │
+   │  Total resistors:  6x 220 ohm (MIDI)  +  1x 330 ohm (LED)  =  7 resistors
+   └──────────────────────────────────────────────────────────────────────────────
+```
+
+### Breadboard Prototype Hookup
+
+For prototyping, here's the suggested breadboard layout:
+
+```
+  Power rails:
+    ESP32 3.3V ──── breadboard + rail (red)
+    ESP32 5V   ──── breadboard + rail (orange) ← MIDI power only
+    ESP32 GND  ──── breadboard - rail (blue)
+
+  OLED (7 wires, no components):
+    GND  → blue rail
+    VCC  → red rail (3.3V)
+    D0   → GPIO 18 (yellow wire)
+    D1   → GPIO 23 (green wire)
+    RES  → GPIO 15 (white wire)
+    DC   → GPIO 2  (gray wire)
+    CS   → GPIO 5  (purple wire)
+
+  MIDI (per jack: 2 resistors + 3 wires):
+    Place 220R from orange rail (+5V) to TRS Tip
+    Place 220R from GPIO TX to TRS Ring
+    Wire blue rail (GND) to TRS Sleeve
+
+  Buttons (4 wires each, no components):
+    One leg to GPIO pin
+    Other leg to blue rail (GND)
+
+  LED (1 resistor + 2 wires):
+    GPIO 33 → 330R → LED anode (+)
+    LED cathode (-) → blue rail (GND)
 ```
 
 ## Software Setup
